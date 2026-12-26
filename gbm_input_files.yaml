@@ -1,0 +1,46 @@
+---
+project_name: gbm_all_RUN
+project_directory: /workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/combo/out/gbm
+project_bams: /workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/combo/opossum_bams.yaml
+project_plink:
+project_vcf: 
+project_hlas: /workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/combo/out/HLAS/gbm_HLA_predictions_persample.tsv
+
+# reference files
+ref_type: GRCh38.p13
+reference: /workspace/lab/houlahanlab/resources/GRCh38_Indexes/GATK-resource-bundle/Homo_sapiens_assembly38.fasta
+dbsnp: /workspace/lab/houlahanlab/resources/GRCh38_Indexes/GATK-resource-bundle/Homo_sapiens_assembly38.dbsnp138.vcf.gz
+gatk_hapmap: /workspace/lab/houlahanlab/resources/GRCh38_Indexes/GATK-resource-bundle/hapmap_3.3.hg38.vcf.gz
+gatk_omni: /workspace/lab/houlahanlab/resources/GRCh38_Indexes/GATK-resource-bundle/1000G_omni2.5.hg38.vcf.gz
+gatk_1000g: /workspace/lab/houlahanlab/resources/GRCh38_Indexes/GATK-resource-bundle/1000G_phase1.snps.high_confidence.hg38.vcf.gz
+gnomad_vcf: /workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/opossum_test/test/gnomad.EGFR.vcf.gz
+seq_panel: /workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/combo/egfr.bed
+
+# gene(s) of interest
+target_genes: 'EGFR'
+
+# tool executables
+conda_path: /workspace/lab/houlahanlab/software/micromamba/bin/conda
+gatk_path: /workspace/lab/houlahanlab/software/micromamba/envs/gatk_env/bin/gatk
+polysolver_path: 'apptainer exec /workspace/lab/houlahanlab/software/apptainers/polysolver_v4.sif /home/polysolver/scripts/shell_call_hla_type'
+snpeff_path: /workspace/lab/houlahanlab/software/micromamba/envs/snpeff_env/bin/snpEff
+netmhcpan_path: /workspace/lab/houlahanlab/software/netMHCpan-4.2/netMHCpan
+
+# parameters
+gatk:
+  time: '8:0:0'
+  mem: '6G'
+hla_bams:
+  tool: quilt
+  quilt_ref_files: /workspace/lab/houlahanlab/resources/quilt_reference_files/quilt_hla_reference_panel_files_2021_12_28_full_3.43
+  time: '24:0:0'
+  mem: '36G'
+  cpus: 1
+snpeff:
+  data_path: /workspace/lab/houlahanlab/software/snpEff_databases
+  time: '4:0:0'
+  mem: '4G'
+netMHCpan:
+  time: '12:0:0'
+  mem: '4G'
+  cpus: 4
