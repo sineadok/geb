@@ -1,119 +1,160 @@
-# Import pandas for reading the sample sheet
+# ==============================================================================
+# Script: Run arcasHLA Genotyping & Build Pipeline-Ready HLA TSV
+# Purpose:
+#   1. Reads a GDC sample sheet and filters to a target TCGA project (TCGA-GBM).
+#   2. Extracts HLA-region reads from each RNA-seq BAM using arcasHLA.
+#   3. Genotypes HLA-A, HLA-B, and HLA-C alleles into per-sample JSON files. (only working with class I genes for now)
+#   4. Parses all genotype JSONs into a single 3-column TSV (Sample, Allele1,
+#      Allele2) formatted to two-field resolution (e.g., HLA-A*02:01) for the
+#      downstream epitope prediction pipeline. (germline-epitopes-mcmaster-rna)
+#
+# Usage:
+#   1. Activate the arcasHLA environment first:
+#        micromamba activate /workspace/lab/houlahanlab/software/micromamba/envs/arcas-hla-044
+#   2. cd into the directory containing the `./arcasHLA` executable:
+#        cd ~/arcasHLA
+#   3. Run this script:
+#        python /path/to/this_script.py 
+#
+# Reusing for a different cohort or HLA caller:
+#   - Change `PROJECT_ID` to filter a different TCGA cohort (e.g., "TCGA-BRCA").
+#   - Update `output_dir` and `out_tsv` so you don't overwrite previous runs.
+#   - If swapping arcasHLA for another HLA caller, only replace the `subprocess.run`
+#     calls and the JSON parsing block below; keep `format_allele()` and the final
+#     TSV writer the same so downstream pipeline compatibility is preserved.
+# ==============================================================================
+
+import json
+import subprocess
+from pathlib import Path
 import pandas as pd
 
-# Import Path for file checking
-from pathlib import Path
+# ------------------------------------------------------------------------------
+# 1. CONFIGURATION (Edit these paths/settings when reusing for a new cohort)
+# ------------------------------------------------------------------------------
+PROJECT_ID = "TCGA-GBM"  # Target Project.ID in the GDC sample sheet
+THREADS = "2"            # CPU threads passed to arcasHLA (-t)
+HLA_GENES = ("A", "B", "C")  # Class I HLA genes to extract for the TSV
 
-# Import subprocess for running terminal commands
-import subprocess
-
-# Path to the GDC sample sheet
 sample_sheet = "/workspace/lab/houlahanlab/projects/pancancer-geb-egfr/data/alignment/rna/gdc_sample_sheet.2026-07-24_female.tsv"
-
-# Top-level RNA directory
 bam_dir = "/workspace/lab/houlahanlab/projects/pancancer-geb-egfr/data/alignment/rna"
 
-# Directory where arcasHLA outputs will be written
-output_dir = "/workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/hla/lung"
+# Directory where arcasHLA writes extracted FASTQs (*.extracted.*.fq.gz)
+# and raw genotype files (*.genotype.json)
+output_dir = Path("/workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/hla/gbm")
 
-# Read the sample sheet
+# Final formatted TSV consumed by the downstream epitope prediction pipeline
+out_tsv = Path("/workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/combo/out/HLAS/gbm_HLA_predictions_persample.tsv")
+
+# Create output directories if they do not already exist
+output_dir.mkdir(parents=True, exist_ok=True)
+out_tsv.parent.mkdir(parents=True, exist_ok=True)
+
+
+# ------------------------------------------------------------------------------
+# 2. HELPER FUNCTIONS
+# ------------------------------------------------------------------------------
+def format_allele(raw_allele: str) -> str:
+    """
+    Standardize arcasHLA allele strings to two-field IMGT/HLA format required
+    by netMHCpan / the downstream pipeline.
+    Example: "A*02:01:01" -> "HLA-A*02:01"
+    """
+    gene, fields = raw_allele.split("*", 1)
+    two_field = ":".join(fields.split(":")[:2])
+    return f"HLA-{gene}*{two_field}"
+
+
+# ------------------------------------------------------------------------------
+# 3. LOAD SAMPLE SHEET & FILTER TO TARGET COHORT
+# ------------------------------------------------------------------------------
 df = pd.read_csv(sample_sheet, sep="\t")
+cohort = df[df["Project.ID"] == PROJECT_ID]
+print(f"Found {len(cohort)} {PROJECT_ID} samples")
 
-# Keep only GBM samples
-gbm = df[df["Project.ID"] == "TCGA-LUAD"]
+# Accumulate formatted rows for the final TSV
+rows = []
 
-# Print number of GBM samples
-print(f"Found {len(gbm)} LUAD samples")
 
-# Loop through all GBM samples
-#can change this to loop through different numebrs
-for _, row in gbm.iterrows():
-
-    # Get TCGA sample ID
+# ------------------------------------------------------------------------------
+# 4. RUN arcasHLA (EXTRACT -> GENOTYPE) & PARSE RESULTS
+# ------------------------------------------------------------------------------
+for _, row in cohort.iterrows():
     sample_id = row["Sample.ID"]
-
     try:
-
-        # Get UUID directory containing the BAM
+        # Build source BAM path from GDC sample sheet columns
         file_id = row["File.ID"]
-
-        # Get BAM filename
         bam_name = row["File.Name"]
+        bam_path = Path(bam_dir) / file_id / bam_name
 
-        # Show which sample is being processed
-        print(f"\nProcessing {sample_id}")
-
-        # Construct full BAM path
-        bam_path = f"{bam_dir}/{file_id}/{bam_name}"
-
-        # Remove .bam from filename
+        # Derive expected output filenames
+        # `prefix` matches the BAM filename without ".bam" (used by arcasHLA extract)
+        # `bam_uuid` is the leading UUID segment (used as the sample key in the TSV)
         prefix = bam_name.replace(".bam", "")
-
-        # Extract BAM UUID
         bam_uuid = bam_name.split(".")[0]
 
-        # Expected extracted FASTQs
-        fq1 = f"{output_dir}/{prefix}.extracted.1.fq.gz"
-        fq2 = f"{output_dir}/{prefix}.extracted.2.fq.gz"
+        fq1 = output_dir / f"{prefix}.extracted.1.fq.gz"
+        fq2 = output_dir / f"{prefix}.extracted.2.fq.gz"
+        json_file = output_dir / f"{bam_uuid}.genotype.json"
 
-        # Expected genotype JSON
-        json_file = f"{output_dir}/{bam_uuid}.genotype.json"
+        print(f"\nProcessing {sample_id} ({bam_uuid})")
 
-        # Skip sample if genotype already exists
-        if Path(json_file).exists():
+        # Skip extract/genotype if the final JSON already exists (makes reruns safe)
+        if not json_file.exists():
+            if not bam_path.exists():
+                print(f"  [MISS] BAM not found: {bam_path}")
+                continue
 
-            print(f"Skipping {sample_id} (genotype already exists)")
-            continue
+            # Step 4a: Extract HLA-mapping reads from the RNA-seq BAM
+            # (Skips if both extracted FASTQs already exist from a prior attempt)
+            if not (fq1.exists() and fq2.exists()):
+                subprocess.run(
+                    ["./arcasHLA", "extract", str(bam_path), "-o", str(output_dir), "-t", THREADS, "-v"],
+                    check=True,
+                )
+                print("  Extract complete")
+            else:
+                print("  FASTQs already exist")
 
-        # Check BAM exists
-        if not Path(bam_path).exists():
-
-            print(f"BAM not found: {bam_path}")
-            continue
-
-        # Skip extract if FASTQs already exist
-        if Path(fq1).exists() and Path(fq2).exists():
-
-            print("FASTQs already exist")
-
+            # Step 4b: Call HLA genotypes from the extracted paired-end FASTQs
+            # (Swap this command if testing a different HLA caller)
+            subprocess.run(
+                ["./arcasHLA", "genotype", str(fq1), str(fq2), "-o", str(output_dir), "-t", THREADS, "-v"],
+                check=True,
+            )
+            print("  Genotype complete")
         else:
+            print("  Genotype JSON already exists, reading alleles")
 
-            # Build extract command
-            extract_cmd = [
-                "./arcasHLA",
-                "extract",
-                bam_path,
-                "-o",
-                output_dir,
-                "-t",
-                "2",
-                "-v"
-            ]
+        # Step 4c: Parse genotype JSON into Sample / Allele1 / Allele2 rows
+        with open(json_file) as f:
+            geno = json.load(f)
 
-            subprocess.run(extract_cmd, check=True)
-
-            print("Extract complete")
-
-        # Build genotype command
-        genotype_cmd = [
-            "./arcasHLA",
-            "genotype",
-            fq1,
-            fq2,
-            "-o",
-            output_dir,
-            "-t",
-            "2",
-            "-v"
-        ]
-
-        subprocess.run(genotype_cmd, check=True)
-
-        print("Genotype complete")
+        for gene in HLA_GENES:
+            alleles = geno.get(gene, [])
+            if len(alleles) == 2:
+                # Heterozygous (or explicitly reported pair)
+                rows.append({
+                    "Sample": bam_uuid,
+                    "Allele1": format_allele(alleles[0]),
+                    "Allele2": format_allele(alleles[1]),
+                })
+            elif len(alleles) == 1:
+                # Homozygous call reported as a single allele: duplicate it
+                a = format_allele(alleles[0])
+                rows.append({"Sample": bam_uuid, "Allele1": a, "Allele2": a})
+            else:
+                print(f"  [WARN] Unexpected {gene} allele count for {bam_uuid}: {alleles}")
 
     except Exception as e:
-
-        print(f"FAILED: {sample_id}")
-        print(e)
-
+        # Log failure and continue processing remaining samples
+        print(f"  FAILED: {sample_id} -> {e}")
         continue
+
+
+# ------------------------------------------------------------------------------
+# 5. WRITE FORMATTED TSV FOR DOWNSTREAM PIPELINE
+# ------------------------------------------------------------------------------
+out_df = pd.DataFrame(rows, columns=["Sample", "Allele1", "Allele2"])
+out_df.to_csv(out_tsv, sep="\t", index=False)
+print(f"\nWrote {len(out_df)} rows ({out_df['Sample'].nunique()} samples) to {out_tsv}")
