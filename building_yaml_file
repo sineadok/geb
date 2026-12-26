@@ -1,0 +1,49 @@
+python3 - <<'PY'
+# Path gives clean, cross-platform filesystem path handling; yaml writes structured config files
+from pathlib import Path
+import yaml
+
+# --- CONFIGURE THESE PATHS FOR EACH NEW DATASET ---
+# Directory containing the input alignment (.bam) files
+bam_dir = Path("/workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/opossum_gbm/bams")
+# Destination YAML file that will map sample IDs to their BAM paths
+out_yaml = Path("/workspace/lab/houlahanlab/oneillks/projects/hla_pipeline/combo/opossum_bams.yaml")
+
+# Dictionary to hold {sample_id: {"normal": {sample_id: "/path/to/file.bam"}}}
+data = {}
+# Track BAM files that don't have a matching index (.bai) file alongside them
+missing_bai = []
+
+# Loop through matching BAM files in sorted (reproducible) order.
+# To reuse for another cohort/naming scheme, update the glob pattern (e.g., "*.bam").
+for bam_path in sorted(bam_dir.glob("*.opossum.bam")):
+    # Strip the filename suffix to extract the sample/UUID identifier
+    # (Update ".opossum.bam" to match your file naming convention)
+    uuid = bam_path.name.replace(".opossum.bam", "")
+
+    # Check for the standard BAM index file (e.g., sample.bam.bai)
+    bai_path = Path(f"{bam_path}.bai")
+    if not bai_path.exists():
+        missing_bai.append(str(bam_path))
+
+    # Build the nested mapping expected by downstream pipeline stages
+    data[uuid] = {
+        "normal": {
+            uuid: str(bam_path)
+        }
+    }
+
+# Create parent directories for the output YAML if they don't already exist
+out_yaml.parent.mkdir(parents=True, exist_ok=True)
+
+# Write out the YAML file; sort_keys=False preserves the order samples were added
+with open(out_yaml, "w") as f:
+    yaml.safe_dump(data, f, sort_keys=False)
+
+# Print summary and any missing-index warnings to the terminal
+print(f"Wrote {len(data)} samples to {out_yaml}")
+if missing_bai:
+    print("Warning - missing .bai index for:")
+    for m in missing_bai:
+        print(" ", m)
+PY
